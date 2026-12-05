@@ -22,7 +22,7 @@ const STATIC_PAGES = [
 router.get("/sitemap.xml", async (req, res) => {
   try {
     const artworks = await Image.find(
-      { stage: "approved" },
+      { stage: "approved", fulfillmentType: { $ne: "portfolio" } }, // website lists for-sale art only
       { _id: 1, name: 1, artistName: 1, updatedAt: 1 }
     ).lean();
 

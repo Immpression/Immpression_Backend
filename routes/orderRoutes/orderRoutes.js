@@ -525,6 +525,13 @@ router.post("/order", isUserAuthorized, async (req, res) => {
       return res.status(404).json({ success: false, error: "Image not found." });
     }
 
+    // 🚫 Portfolio artwork is not for sale
+    if (image.fulfillmentType === FULFILLMENT_TYPE.PORTFOLIO) {
+      return res
+        .status(400)
+        .json({ success: false, error: "This artwork is not for sale." });
+    }
+
     // 🚫 Prevent buying already sold art
     if (image.soldStatus === "sold") {
       return res

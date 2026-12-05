@@ -35,15 +35,25 @@ const STAGE_ENUM = {
 };
 
 // Define enum for fulfillment type
+// PORTFOLIO is showcase-only artwork ("Not for Sale"): no price, no
+// shipping details, and it can never be ordered or bid on.
 export const FULFILLMENT_TYPE = {
   SELLER: "seller",
   PRINT_ON_DEMAND: "print_on_demand",
+  PORTFOLIO: "portfolio",
 };
 
 const FULFILLMENT_TYPE_ENUM = {
   values: Object.values(FULFILLMENT_TYPE),
-  message: "fulfillmentType should be one of the following: [seller, print_on_demand]",
+  message: "fulfillmentType should be one of the following: [seller, print_on_demand, portfolio]",
 };
+
+// Dimensions and weight are required only for artwork the artist ships
+// themselves; Print on Demand has no physical piece and Portfolio art isn't
+// sold (its dimensions are optional details).
+function requiresShippingDetails() {
+  return this.fulfillmentType === FULFILLMENT_TYPE.SELLER || !this.fulfillmentType;
+}
 
 // Define enum for print-on-demand setup status
 export const PRINT_ON_DEMAND_STATUS = {
@@ -83,7 +93,11 @@ const ImageSchema = new Schema(
     },
     price: {
       type: Number,
-      required: [true, "Price is required"],
+      // Portfolio artwork is not for sale and has no price.
+      required: [
+        function () { return this.fulfillmentType !== FULFILLMENT_TYPE.PORTFOLIO; },
+        "Price is required",
+      ],
       min: [1, "Price should be greater than $0.99"],
       max: [1000000, "Price should be less than $1,000,000"],
     },
@@ -110,27 +124,26 @@ const ImageSchema = new Schema(
     likes: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
 
     // Expanded dimensions with length.
-    // Only required for seller-fulfilled artwork — Print on Demand artwork
-    // has no physical piece for the artist to measure.
+    // Only required for seller-fulfilled artwork (see requiresShippingDetails).
     dimensions: {
       height: {
         type: Number, // in inches or cm
-        required: function () { return this.fulfillmentType !== FULFILLMENT_TYPE.PRINT_ON_DEMAND; },
+        required: requiresShippingDetails,
       },
       width: {
         type: Number,
-        required: function () { return this.fulfillmentType !== FULFILLMENT_TYPE.PRINT_ON_DEMAND; },
+        required: requiresShippingDetails,
       },
       length: {
         type: Number,
-        required: function () { return this.fulfillmentType !== FULFILLMENT_TYPE.PRINT_ON_DEMAND; },
+        required: requiresShippingDetails,
       },
     },
 
     // New top-level field for weight. Same seller-only requirement as dimensions.
     weight: {
       type: Number, // in lbs or kg
-      required: function () { return this.fulfillmentType !== FULFILLMENT_TYPE.PRINT_ON_DEMAND; },
+      required: requiresShippingDetails,
     },
 
     isSigned: {

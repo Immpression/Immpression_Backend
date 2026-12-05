@@ -59,14 +59,6 @@ router.post('/image', isUserAuthorized, async (request, response) => {
       printSourceMeta,
     } = request.body;
 
-    // Basic required fields
-    if (!artistName || !name || !imageLink || price === undefined || !description || !category) {
-      return response.status(400).json({
-        success: false,
-        error: 'Please fill in all fields, select a category, and select an image',
-      });
-    }
-
     // Fulfillment type: default to seller, but validate if provided (never trust client-only checks)
     const fulfillmentTypeVal = fulfillmentType || FULFILLMENT_TYPE.SELLER;
     if (!Object.values(FULFILLMENT_TYPE).includes(fulfillmentTypeVal)) {
@@ -75,13 +67,43 @@ router.post('/image', isUserAuthorized, async (request, response) => {
         error: `fulfillmentType (${fulfillmentTypeVal}) is not valid`,
       });
     }
+    // Portfolio artwork is "Not for Sale": no price, no shipping details.
+    const isPortfolio = fulfillmentTypeVal === FULFILLMENT_TYPE.PORTFOLIO;
+
+    // Basic required fields
+    if (!artistName || !name || !imageLink || (!isPortfolio && price === undefined) || !description || !category) {
+      return response.status(400).json({
+        success: false,
+        error: 'Please fill in all fields, select a category, and select an image',
+      });
+    }
 
     // Dimensions & weight only apply to seller-fulfilled artwork — Print on
-    // Demand artwork has no physical piece for the artist to measure/weigh.
+    // Demand artwork has no physical piece for the artist to measure/weigh,
+    // and Portfolio artwork may include dimensions optionally (checked below).
     const isPrintOnDemand = fulfillmentTypeVal === FULFILLMENT_TYPE.PRINT_ON_DEMAND;
     let h, w, l, weightNum;
+    let portfolioDimensions;
 
-    if (!isPrintOnDemand) {
+    if (isPortfolio && dimensions) {
+      const vals = [dimensions.height, dimensions.width, dimensions.length].map(Number);
+      const given = vals.filter((v) => !Number.isNaN(v));
+      if (given.some((v) => v <= 0)) {
+        return response.status(400).json({
+          success: false,
+          error: 'Dimensions must be positive numbers.',
+        });
+      }
+      if (given.length) {
+        portfolioDimensions = {
+          ...(!Number.isNaN(vals[0]) && { height: vals[0] }),
+          ...(!Number.isNaN(vals[1]) && { width: vals[1] }),
+          ...(!Number.isNaN(vals[2]) && { length: vals[2] }),
+        };
+      }
+    }
+
+    if (!isPrintOnDemand && !isPortfolio) {
       // Dimensions: height, width, length are all required numbers > 0
       h = Number(dimensions?.height);
       w = Number(dimensions?.width);
@@ -109,9 +131,9 @@ router.post('/image', isUserAuthorized, async (request, response) => {
       }
     }
 
-    // Price validation
-    const price_val = validatePrice(price);
-    if (!price_val) {
+    // Price validation (portfolio artwork has no price)
+    const price_val = isPortfolio ? undefined : validatePrice(price);
+    if (!isPortfolio && !price_val) {
       return response.status(400).json({
         success: false,
         error: 'Price should be a valid positive number',
@@ -136,10 +158,15 @@ router.post('/image', isUserAuthorized, async (request, response) => {
       artistName,
       name,
       imageLink,
-      price: price_val,
+      ...(!isPortfolio && { price: price_val }),
       description,
       category,
-      ...(!isPrintOnDemand && {
+      ...(isPortfolio && {
+        ...(portfolioDimensions && { dimensions: portfolioDimensions }),
+        isSigned: Boolean(isSigned),
+        isFramed: Boolean(isFramed),
+      }),
+      ...(!isPrintOnDemand && !isPortfolio && {
         dimensions: {
           height: h,
           width: w,
@@ -390,6 +417,17 @@ router.patch(
             error: `fulfillmentType (${request.body.fulfillmentType}) is not valid`,
           });
         }
+        // Portfolio <-> for-sale needs a price and shipping details, so it
+        // isn't allowed as an edit; the artist re-uploads instead.
+        const current = await ImageModel.findOne({ _id: imageId, userId }).select('fulfillmentType').lean();
+        const wasPortfolio = current?.fulfillmentType === FULFILLMENT_TYPE.PORTFOLIO;
+        const toPortfolio = request.body.fulfillmentType === FULFILLMENT_TYPE.PORTFOLIO;
+        if (current && wasPortfolio !== toPortfolio) {
+          return response.status(400).json({
+            success: false,
+            error: 'Portfolio artwork can\'t be switched to or from a for-sale type. Upload it again instead.',
+          });
+        }
         updateImage.fulfillmentType = request.body.fulfillmentType;
       }
       // Increment the version key
@@ -571,6 +609,12 @@ router.post('/place-bid/:imageId', isUserAuthorized, async (req, res) => {
       return res
         .status(404)
         .json({ success: false, error: 'Artwork not found' });
+    }
+
+    if (image.fulfillmentType === FULFILLMENT_TYPE.PORTFOLIO) {
+      return res
+        .status(400)
+        .json({ success: false, error: 'This artwork is not for sale.' });
     }
 
     if (bidAmount <= image.currentBid) {
@@ -806,7 +850,9 @@ router.get('/marketplace', async (req, res) => {
   try {
     const { page = 1, limit = 48, category, sort = 'newest', q } = req.query;
 
-    const query = { stage: 'approved' };
+    // The website marketplace only lists artwork that's for sale; Portfolio
+    // ("Not for Sale") pieces aren't supported on the web yet.
+    const query = { stage: 'approved', fulfillmentType: { $ne: FULFILLMENT_TYPE.PORTFOLIO } };
 
     if (category) {
       if (!IMAGE_CATEGORY.includes(category)) {
@@ -874,7 +920,11 @@ router.get('/marketplace/:id', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid artwork ID' });
     }
 
-    const image = await ImageModel.findOne({ _id: id, stage: 'approved' })
+    const image = await ImageModel.findOne({
+      _id: id,
+      stage: 'approved',
+      fulfillmentType: { $ne: FULFILLMENT_TYPE.PORTFOLIO }, // web: for-sale artwork only (for now)
+    })
       .select('_id userId artistName name description price imageLink category createdAt dimensions weight isSigned isFramed views likes soldStatus fulfillmentType printOnDemandStatus');
 
     if (!image) {

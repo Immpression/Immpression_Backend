@@ -30,7 +30,7 @@ router.get('/', async (req, res) => {
     })
       .sort({ createdAt: -1 })
       .limit(n)
-      .select('_id artistName name price imageLink category isSigned isFramed soldStatus'),
+      .select('_id artistName name price imageLink category isSigned isFramed soldStatus fulfillmentType'),
 
     searchPublicArt(query, 'all', n),
   ]);
